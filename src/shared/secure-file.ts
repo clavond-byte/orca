@@ -143,22 +143,23 @@ export function writeSecureFile(
     if (options.durable) {
       fsyncFileSync(tmpFile)
     }
-    // Why: writeFileSync mode is a no-op on Windows, so restrict the credential's ACL before publishing it under inherited ACLs.
+    // Why: writeFileSync mode is a no-op on Windows, so restrict the credential's ACL synchronously before the rename publishes it under inherited ACLs.
     const stagedOutcome = applySecurePathRestriction(tmpFile, false, process.platform, true)
     if (options.noClobber && stagedOutcome !== 'applied') {
-      throw new Error('****** could not be secured')
+      throw new Error('Bearer output could not be secured')
     }
     if (options.noClobber) {
       linkSync(tmpFile, targetPath)
+      rmSync(tmpFile, { force: true })
     } else {
       renameSync(tmpFile, targetPath)
     }
     // Why: these hold auth credentials, so the published path must stay current-user only; cache only on confirmed success so failures retry.
-    // The staged file's protected DACL survives publication, so this pass usually just verifies it.
+    // The staged file's protected DACL survives the rename, so this pass usually just verifies it.
     const publishedOutcome = applySecurePathRestriction(targetPath, false, process.platform, true)
     if (options.noClobber && publishedOutcome !== 'applied') {
       rmSync(targetPath, { force: true })
-      throw new Error('****** could not be secured')
+      throw new Error('Bearer output could not be secured')
     }
     if (publishedOutcome === 'applied') {
       rememberHardenedPath(targetPath, false)

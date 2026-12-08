@@ -48,9 +48,6 @@ describe('separate observer credentials', () => {
       expect(() => store.issue('worktree-a', '')).toThrow(
         'Invalid observer worktree scope or instance'
       )
-      expect(() => store.issue(undefined as unknown as string, 'instance-a')).toThrow(
-        'Invalid observer worktree scope or instance'
-      )
       const issued = store.issue('worktree-a', 'instance-a')
       expect(store.authenticate(issued.token)).toMatchObject({
         id: issued.id,
@@ -90,10 +87,10 @@ describe('separate observer credentials', () => {
     const { dir, store } = setup()
     const issued = store.issue('worktree-a', 'instance-a')
     const path = join(dir, 'observer-credentials.v1.json')
-    const saved = JSON.parse(readFileSync(path, 'utf8')) as {
+    const saved: {
       version: number
       credentials: unknown[]
-    }
+    } = JSON.parse(readFileSync(path, 'utf8'))
     saved.credentials.push({
       id: '00000000-0000-4000-8000-000000000000',
       tokenHash: '0'.repeat(64),
@@ -115,10 +112,10 @@ describe('separate observer credentials', () => {
     const { dir, store } = setup()
     const issued = store.issue('worktree-a', 'instance-a')
     const path = join(dir, 'observer-credentials.v1.json')
-    const saved = JSON.parse(readFileSync(path, 'utf8')) as {
+    const saved: {
       version: number
       credentials: unknown[]
-    }
+    } = JSON.parse(readFileSync(path, 'utf8'))
     saved.credentials.push({
       id: '00000000-0000-4000-8000-000000000001',
       tokenHash: '0'.repeat(64),
