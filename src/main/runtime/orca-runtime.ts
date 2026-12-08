@@ -33,10 +33,12 @@ class OrcaRuntimeService extends OrcaRuntimeWithMigrationCatalog {
     if (!this.store || !parsed?.repoId || !parsed.worktreePath) {
       return null
     }
-    const owners = this.store.getRepos().filter(
-      (repo) => repo.id === parsed.repoId &&
-        getRepoExecutionHostId(repo) === LOCAL_EXECUTION_HOST_ID
-    )
+    const owners = this.store
+      .getRepos()
+      .filter(
+        (repo) =>
+          repo.id === parsed.repoId && getRepoExecutionHostId(repo) === LOCAL_EXECUTION_HOST_ID
+      )
     if (owners.length !== 1) {
       return null
     }
