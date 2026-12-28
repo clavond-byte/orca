@@ -539,8 +539,9 @@ describe('PR workflow parallelism', () => {
     )
 
     expect(fetchTags.if).toBe("github.repository != 'stablyai/orca'")
-    expect(fetchTags.run).toContain('https://github.com/stablyai/orca.git')
-    expect(fetchTags.run).toContain("'+refs/tags/v*:refs/tags/v*'")
+    expect(fetchTags.run).toBe(
+      "git fetch --no-tags --prune --force https://github.com/stablyai/orca.git '+refs/tags/v*:refs/tags/v*'"
+    )
     expect(steps.indexOf(fetchTags)).toBeLessThan(protocolCheckIndex)
   })
 

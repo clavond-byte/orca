@@ -956,9 +956,10 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      # A newer fork-only tag must not become the compatibility baseline in this checkout.
       - name: Fetch canonical release tags
         if: github.repository != 'stablyai/orca'
-        run: git fetch --no-tags --force https://github.com/stablyai/orca.git '+refs/tags/v*:refs/tags/v*'
+        run: git fetch --no-tags --prune --force https://github.com/stablyai/orca.git '+refs/tags/v*:refs/tags/v*'
 
       - uses: ./.github/actions/install-node-dependencies
         with:
