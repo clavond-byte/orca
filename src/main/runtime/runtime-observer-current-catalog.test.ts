@@ -74,6 +74,21 @@ describe('observer retained local catalog lookup', () => {
     expect(runtime.scans).toBe(0)
   })
 
+  it.each([
+    { ...repo, executionHostId: 'ssh:' },
+    { ...repo, executionHostId: 'local', connectionId: 'remote' }
+  ] satisfies Repo[])('denies inconsistent host metadata for $executionHostId', (owner) => {
+    const runtime = new CatalogProbe()
+    Object.assign(runtime, {
+      store: {
+        getRepos: () => [owner],
+        peekUniqueWorktreeInstanceForHost: () => ({ state: 'unique', instanceId: 'instance-a' })
+      }
+    })
+    expect(runtime.getLogicalLocalObserverWorktreeInstanceId(worktreeId)).toBeNull()
+    expect(runtime.scans).toBe(0)
+  })
+
   it('labels a retained logical identity without pretending to prove path presence', () => {
     const runtime = new CatalogProbe()
     Object.assign(runtime, {

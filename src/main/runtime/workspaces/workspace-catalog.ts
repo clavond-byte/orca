@@ -25,6 +25,7 @@ import type { RuntimeWorktreeScanResult } from '../repo-worktree-resolution-scan
 import {
   getRepoExecutionHostId,
   getRepoSshConnectionId,
+  isRepoOnCatalogHost,
   LOCAL_EXECUTION_HOST_ID
 } from '../../../shared/execution-host'
 import { withUnregisteredRemovalCheckouts } from '../../worktree-removal-listing'
@@ -86,10 +87,7 @@ export abstract class RuntimeWorkspaceCatalog extends OrcaRuntimeWithReadKittyFi
     }
     const owners = store
       .getRepos()
-      .filter(
-        (repo) =>
-          repo.id === parsed.repoId && getRepoExecutionHostId(repo) === LOCAL_EXECUTION_HOST_ID
-      )
+      .filter((repo) => repo.id === parsed.repoId && isRepoOnCatalogHost(repo))
     if (owners.length !== 1) {
       return null
     }
