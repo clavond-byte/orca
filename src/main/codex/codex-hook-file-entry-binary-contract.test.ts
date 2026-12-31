@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -9,8 +10,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CodexListedHook } from './codex-app-server-client'
@@ -66,6 +66,52 @@ const binary = process.env.ORCA_CODEX_HOOK_CONTRACT_BINARY
 const expectedVersion = process.env.ORCA_CODEX_HOOK_CONTRACT_VERSION
 const TIMEOUT_MS = 60_000
 
+// Codex rejects homes within the POSIX system temp tree. Resolve symlinks before
+// checking containment; do not silently fall back to a checkout inside that tree.
+function disposableContractParent(
+  runnerTemp: string | undefined,
+  cwd: string,
+  systemTemp = existsSync('/tmp') ? realpathSync('/tmp') : '/tmp'
+): string {
+  const candidate = realpathSync(runnerTemp ?? cwd)
+  if (process.platform === 'win32') {
+    return candidate
+  }
+  const insideSystemTemp = (path: string): boolean => {
+    const rel = relative(systemTemp, path)
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  }
+  if (!insideSystemTemp(candidate)) {
+    return candidate
+  }
+  const fallback = realpathSync(cwd)
+  if (insideSystemTemp(fallback)) {
+    throw new Error('Codex contract requires a disposable home parent outside system temp')
+  }
+  return fallback
+}
+
+describe.runIf(process.platform !== 'win32')('disposable contract home parent', () => {
+  it('rejects temp-tree homes without confusing a sibling directory', () => {
+    const fixture = mkdtempSync(join(process.cwd(), 'orca-contract-parent-test-'))
+    try {
+      const temp = join(fixture, 'tmp')
+      const sibling = join(fixture, 'tmp-safe')
+      const alias = join(fixture, 'alias')
+      mkdirSync(temp)
+      mkdirSync(sibling)
+      symlinkSync(temp, alias)
+      expect(disposableContractParent(sibling, sibling, temp)).toBe(realpathSync(sibling))
+      expect(disposableContractParent(temp, sibling, temp)).toBe(realpathSync(sibling))
+      expect(disposableContractParent(alias, sibling, temp)).toBe(realpathSync(sibling))
+      expect(disposableContractParent(undefined, sibling, temp)).toBe(realpathSync(sibling))
+      expect(() => disposableContractParent(temp, temp, temp)).toThrow('outside system temp')
+    } finally {
+      rmSync(fixture, { recursive: true, force: true })
+    }
+  })
+})
+
 describe.runIf(process.env.ORCA_CODEX_HOOK_CONTRACT_REQUIRED === '1' && !binary)(
   'codex hook file-entry contract prerequisites',
   () => {
@@ -83,7 +129,14 @@ describe.runIf(binary)('codex hook file-entry binary contract', { timeout: 180_0
 
   beforeAll(async () => {
     // Why a disposable HOME: nothing here may read or write the user's own ~/.codex.
-    root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-codex-hook-contract-')))
+    root = realpathSync(
+      mkdtempSync(
+        join(
+          disposableContractParent(process.env.RUNNER_TEMP, process.cwd()),
+          'orca-codex-hook-contract-'
+        )
+      )
+    )
     const version = await execFileAsync(binary!, ['--version'], {
       timeout: TIMEOUT_MS,
       env: { ...process.env, HOME: join(root, 'version-home'), CODEX_HOME: join(root, 'v') }
@@ -94,7 +147,9 @@ describe.runIf(binary)('codex hook file-entry binary contract', { timeout: 180_0
   })
 
   afterAll(() => {
-    rmSync(root, { recursive: true, force: true })
+    if (root) {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   beforeEach(async () => {
@@ -277,6 +332,10 @@ describe.runIf(binary)('codex hook file-entry binary contract', { timeout: 180_0
           enabled: true
         }
       ])
+      const listed = await orcaListings(accountHome())
+      const stop = listed.find((entry) => entry.key.includes(':stop:'))
+      expect(stop?.enabled).not.toBe(false)
+      expect(stop?.trustStatus).toMatch(/^(modified|untrusted)$/i)
       const { screen } = await runCodexTui()
       expect(screen).toMatch(/eeds?review/i)
     }
@@ -493,7 +552,8 @@ for _ in range(3):
 try: os.kill(pid, signal.SIGKILL)
 except ProcessLookupError: pass
 buf = re.sub(rb'\\x1b\\[[0-9;?<>=]*[A-Za-z]', b'', buf)
-buf = re.sub(rb'\\x1b\\][^\\x07]*\\x07', b'', buf)
+# OSC can end in BEL or ST. Scanning through ST erases the review screen before the next BEL.
+buf = re.sub(rb'\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)', b'', buf)
 open(out, 'wb').write(buf)
 `
 
