@@ -1,8 +1,8 @@
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { outsideObserverSource } from './observer-credential-path'
+import { assertObserverBearerOutputPath, outsideObserverSource } from './observer-credential-path'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -12,6 +12,17 @@ afterEach(() => {
 })
 
 describe('owner-local observer credential path guard', () => {
+  it('rejects bearer output at the fresh ledger or issue/revoke lock path', () => {
+    const base = mkdtempSync(join(tmpdir(), 'orca-observer-path-'))
+    dirs.push(base)
+    expect(() =>
+      assertObserverBearerOutputPath(base, join(base, 'observer-credentials.v1.json'))
+    ).toThrow('collides with observer credential store')
+    expect(() =>
+      assertObserverBearerOutputPath(base, join(base, 'observer-credentials.v1.json.lock'))
+    ).toThrow('collides with observer credential store')
+    expect(() => assertObserverBearerOutputPath(base, join(base, 'bearer.txt'))).not.toThrow()
+  })
   it('rejects ordinary, dot-dot-prefixed, and symlinked paths inside the checkout', () => {
     const base = mkdtempSync(join(tmpdir(), 'orca-observer-path-'))
     dirs.push(base)
@@ -24,7 +35,7 @@ describe('owner-local observer credential path guard', () => {
       'outside the source checkout'
     )
     const alias = join(base, 'alias')
-    symlinkSync(repo, alias, 'dir')
+    symlinkSync(repo, alias, process.platform === 'win32' ? 'junction' : 'dir')
     expect(() => outsideObserverSource(repo, join(alias, '..review-output', 'bearer.txt'))).toThrow(
       'outside the source checkout'
     )
@@ -38,7 +49,7 @@ describe('owner-local observer credential path guard', () => {
     mkdirSync(repo)
     mkdirSync(sibling)
     expect(outsideObserverSource(repo, join(sibling, 'bearer.txt'))).toBe(
-      join(sibling, 'bearer.txt')
+      join(realpathSync.native(sibling), 'bearer.txt')
     )
     expect(() => outsideObserverSource(repo, 'relative.txt')).toThrow('absolute path')
     expect(() => outsideObserverSource(repo, join(base, 'missing', 'bearer.txt'))).toThrow()

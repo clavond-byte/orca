@@ -8,22 +8,23 @@ import { hardenExistingSecureFile, writeDurableSecureJsonFile } from '../../shar
 const FILE_NAME = 'observer-credentials.v1.json'
 const TOKEN_PREFIX = 'orca-observer-v1-'
 const TOKEN_PATTERN = /^orca-observer-v1-[A-Za-z0-9_-]{43}$/
+const OBSERVER_LIFETIME_MS = 3_600_000
 
 type ObserverCredentialRow = {
   id: string
   tokenHash: string
   createdAt: number
-  worktreeId?: string
-  worktreeInstanceId?: string
-  expiresAt?: number
+  worktreeId: string
+  worktreeInstanceId: string
+  expiresAt: number
 }
 
 export type ObserverCredential = {
   id: string
   tokenHash: string
-  worktreeId?: string
-  worktreeInstanceId?: string
-  expiresAt?: number
+  worktreeId: string
+  worktreeInstanceId: string
+  expiresAt: number
 }
 
 function validWorktreeId(value: unknown): value is string {
@@ -51,7 +52,17 @@ function validRow(value: unknown): value is ObserverCredentialRow {
   if (typeof value !== 'object' || value === null) {
     return false
   }
-  const row = value as Partial<ObserverCredentialRow>
+  if (
+    !('id' in value) ||
+    !('tokenHash' in value) ||
+    !('createdAt' in value) ||
+    !('worktreeId' in value) ||
+    !('worktreeInstanceId' in value) ||
+    !('expiresAt' in value)
+  ) {
+    return false
+  }
+  const row = value
   return (
     typeof row.id === 'string' &&
     /^[0-9a-f-]{36}$/.test(row.id) &&
@@ -60,13 +71,12 @@ function validRow(value: unknown): value is ObserverCredentialRow {
     typeof row.createdAt === 'number' &&
     Number.isSafeInteger(row.createdAt) &&
     row.createdAt > 0 &&
-    (row.worktreeId === undefined
-      ? row.expiresAt === undefined && row.worktreeInstanceId === undefined
-      : validWorktreeId(row.worktreeId) &&
-        validWorktreeInstanceId(row.worktreeInstanceId) &&
-        typeof row.expiresAt === 'number' &&
-        Number.isSafeInteger(row.expiresAt) &&
-        row.expiresAt > row.createdAt)
+    validWorktreeId(row.worktreeId) &&
+    validWorktreeInstanceId(row.worktreeInstanceId) &&
+    typeof row.expiresAt === 'number' &&
+    Number.isSafeInteger(row.expiresAt) &&
+    row.expiresAt > row.createdAt &&
+    row.expiresAt - row.createdAt <= OBSERVER_LIFETIME_MS
   )
 }
 
@@ -98,7 +108,7 @@ export class ObserverCredentialStore {
       hardenExistingSecureFile(this.path)
       text = readFileSync(this.path, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
         return []
       }
       throw error
@@ -107,27 +117,29 @@ export class ObserverCredentialStore {
     if (typeof parsed !== 'object' || parsed === null) {
       throw new Error('Invalid observer store')
     }
-    const store = parsed as { version?: unknown; credentials?: unknown }
+    if (!('version' in parsed) || !('credentials' in parsed)) {
+      throw new Error('Invalid observer store')
+    }
+    const store = parsed
     if (store.version !== 1 || !Array.isArray(store.credentials)) {
       throw new Error('Invalid observer store')
     }
-    // The unactivated candidate briefly wrote locator-only scoped v1 rows. Never reinterpret
-    // them as unscoped or bind them to a new checkout; require a fresh owner-local store/reissue.
+    // Older candidate rows without a complete scope or expiry must never become live bearers.
+    // Keep the old file intact and require an owner-local fresh path and reissue.
     if (
       store.credentials.some(
         (value) =>
           typeof value === 'object' &&
           value !== null &&
-          'worktreeId' in value &&
-          !('worktreeInstanceId' in value)
+          (!('worktreeId' in value) || !('worktreeInstanceId' in value) || !('expiresAt' in value))
       )
     ) {
-      throw new Error('Intermediate scoped observer store requires fresh path and reissue')
+      throw new Error('Incomplete observer store requires fresh path and reissue')
     }
     if (!store.credentials.every(validRow)) {
       throw new Error('Invalid observer store')
     }
-    const rows = store.credentials as ObserverCredentialRow[]
+    const rows = store.credentials
     if (new Set(rows.map((row) => row.id)).size !== rows.length) {
       throw new Error('Duplicate observer credential id')
     }
@@ -135,12 +147,8 @@ export class ObserverCredentialStore {
   }
 
   /** The bearer is returned once, only after its hash is durably stored. */
-  issue(worktreeId?: string, worktreeInstanceId?: string): { id: string; token: string } {
-    if (
-      worktreeId === undefined
-        ? worktreeInstanceId !== undefined
-        : !validWorktreeId(worktreeId) || !validWorktreeInstanceId(worktreeInstanceId)
-    ) {
+  issue(worktreeId: string, worktreeInstanceId: string): { id: string; token: string } {
+    if (!validWorktreeId(worktreeId) || !validWorktreeInstanceId(worktreeInstanceId)) {
       throw new Error('Invalid observer worktree scope or instance')
     }
     return this.withWriteLock(() => {
@@ -148,14 +156,24 @@ export class ObserverCredentialStore {
       const id = randomUUID()
       const token = `${TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`
       const createdAt = Date.now()
-      const scope =
-        worktreeId === undefined
-          ? {}
-          : { worktreeId, worktreeInstanceId, expiresAt: createdAt + 3_600_000 }
+      const expiresAt = createdAt + OBSERVER_LIFETIME_MS
+      if (!Number.isSafeInteger(createdAt) || createdAt <= 0 || !Number.isSafeInteger(expiresAt)) {
+        throw new Error('Invalid observer credential clock')
+      }
       if (
         !writeDurableSecureJsonFile(this.path, {
           version: 1,
-          credentials: [...rows, { id, tokenHash: tokenHash(token), createdAt, ...scope }]
+          credentials: [
+            ...rows,
+            {
+              id,
+              tokenHash: tokenHash(token),
+              createdAt,
+              worktreeId,
+              worktreeInstanceId,
+              expiresAt
+            }
+          ]
         })
       ) {
         throw new Error('Observer credential store could not be secured')
@@ -192,7 +210,8 @@ export class ObserverCredentialStore {
       const row = this.readRows().find((candidate) =>
         timingSafeEqual(Buffer.from(candidate.tokenHash, 'hex'), expected)
       )
-      if (!row || (row.expiresAt !== undefined && row.expiresAt <= Date.now())) {
+      const now = Date.now()
+      if (!row || !Number.isSafeInteger(now) || now < row.createdAt || now >= row.expiresAt) {
         return null
       }
       return {

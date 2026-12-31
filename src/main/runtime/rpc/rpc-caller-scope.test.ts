@@ -101,11 +101,10 @@ describe('runtime observer scope', () => {
         appVersion: expect.any(String)
       }
     })
-    expect(response.ok && Object.keys(response.result as object).sort()).toEqual([
-      'appVersion',
-      'runtimeId',
-      'startedAt'
-    ])
+    if (!response.ok || typeof response.result !== 'object' || response.result === null) {
+      throw new Error('Expected object result')
+    }
+    expect(Object.keys(response.result).sort()).toEqual(['appVersion', 'runtimeId', 'startedAt'])
   })
 
   it.each([
@@ -115,6 +114,7 @@ describe('runtime observer scope', () => {
     'files.read',
     'settings.update',
     'computer.click',
+    'observer.sessionInventory',
     'observer.methodFromTheFuture'
   ])('refuses %s before dispatch', async (method) => {
     const response = await dispatchAs(observer, method, {})

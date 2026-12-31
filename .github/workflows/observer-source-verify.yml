@@ -1,7 +1,7 @@
 name: Observer source verification
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/observer-source-verify.yml
       - config/scripts/observer-credential-*.ts
@@ -12,9 +12,19 @@ on:
       - src/main/runtime/runtime-store-contract.ts
       - src/main/runtime/observer-credential-store*.ts
       - src/main/runtime/runtime-observer-current-catalog.test.ts
-      - src/main/runtime/runtime-rpc-observer-auth.test.ts
+      - src/main/runtime/runtime-rpc-observer-*.test.ts
+      - src/main/runtime/runtime-rpc/runtime-rpc-lifecycle.ts
+      - src/main/runtime/runtime-rpc/runtime-rpc-websocket-dispatch.ts
+      - src/shared/secure-file*.ts
+      - src/shared/secure-path-windows-acl.ts
       - src/main/runtime/rpc/rpc-caller-scope*.ts
-      - src/main/runtime/rpc/mobile-socket-wiring.test.ts
+      - src/main/runtime/rpc/mobile-socket-wiring*.ts
+      - src/main/runtime/rpc/core.ts
+      - src/main/runtime/rpc/dispatcher-stream-options.ts
+      - src/main/runtime/rpc/e2ee-channel.ts
+      - src/main/runtime/rpc/methods/index.ts
+      - src/main/runtime/rpc/rpc-method-permission.ts
+      - src/shared/rpc-contract/rpc-params-catalog.generated.ts
       - src/main/runtime/rpc/methods/runtime-observer.ts
       - src/main/runtime/workspaces/workspace-catalog.ts
 permissions:
@@ -56,4 +66,6 @@ jobs:
             src/main/runtime/runtime-observer-current-catalog.test.ts \
             src/main/runtime/runtime-rpc-observer-auth.test.ts \
             src/main/runtime/rpc/mobile-socket-wiring.test.ts \
+            src/main/runtime/runtime-rpc-observer-loopback.test.ts \
+            src/shared/secure-file.test.ts \
             src/main/runtime/rpc/rpc-caller-scope.test.ts

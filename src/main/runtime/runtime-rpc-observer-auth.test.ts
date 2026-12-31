@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { WebSocket } from 'ws'
+import WebSocket from 'ws'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decrypt, deriveSharedKey, encrypt, generateKeyPair } from '../../shared/e2ee-crypto'
 import { OrcaRuntimeService } from './orca-runtime'
@@ -10,8 +10,21 @@ import { DeviceRegistry } from './device-registry'
 import { ObserverCredentialStore } from './observer-credential-store'
 import { defineMethod } from './rpc/core'
 import { RUNTIME_OBSERVER_METHODS } from './rpc/methods/runtime-observer'
-import type { AuthenticatedMobileSocket } from './rpc/mobile-socket-wiring'
-import type { MobileSocketTransport } from './rpc/mobile-socket-wiring'
+import type { AuthenticatedMobileSocket, MobileSocketTransport } from './rpc/mobile-socket-wiring'
+
+function syntheticWebSocket(send: (frame: string) => void = () => {}): WebSocket {
+  const socket: WebSocket = Object.create(WebSocket.prototype)
+  Object.defineProperties(socket, {
+    OPEN: { value: 1 },
+    readyState: { value: 1 },
+    bufferedAmount: { value: 0 },
+    send: { value: vi.fn(send) },
+    close: { value: vi.fn() },
+    on: { value: vi.fn() },
+    off: { value: vi.fn() }
+  })
+  return socket
+}
 
 const directories: string[] = []
 const servers: OrcaRuntimeRpcServer[] = []
@@ -24,7 +37,7 @@ afterEach(async () => {
 })
 
 describe('observer WebSocket request authorization', () => {
-  it('enforces the observer scope through a real E2EE socket and rejects revocation', async () => {
+  it('enforces observer scope and revocation through the encrypted dispatch path', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orca-observer-e2ee-'))
     directories.push(dir)
     const store = new ObserverCredentialStore(dir)
@@ -79,16 +92,7 @@ describe('observer WebSocket request authorization', () => {
       publicKeyB64: Buffer.from(serverKeys.publicKey).toString('base64')
     })
     const sent: string[] = []
-    // SAFETY: this fake implements the E2EE and dispatch socket methods used below.
-    const ws = {
-      OPEN: 1,
-      readyState: 1,
-      bufferedAmount: 0,
-      send: vi.fn((frame: string) => sent.push(frame)),
-      close: vi.fn(),
-      on: vi.fn(),
-      off: vi.fn()
-    } as unknown as WebSocket
+    const ws = syntheticWebSocket((frame) => sent.push(frame))
     let receive: Parameters<MobileSocketTransport['onMessage']>[0] | null = null
     const transport: MobileSocketTransport = {
       onMessage: (handler) => {
@@ -167,6 +171,7 @@ describe('observer WebSocket request authorization', () => {
     })
     expect(JSON.stringify(replies()[3])).not.toContain('replacement-session')
 
+    catalog.mockClear()
     runtime.mobileSessionTabsByWorktree.set(worktreeLocator, {
       ...originalSnapshot,
       tabs: Array.from({ length: 10_000 }, (_, index) => ({
@@ -191,6 +196,7 @@ describe('observer WebSocket request authorization', () => {
       result: { scopeId: issued.id, state: 'unknown', reason: 'snapshot-over-limit' }
     })
     expect(JSON.stringify(replies()[4])).not.toContain('oversized-session')
+    expect(catalog).not.toHaveBeenCalled()
 
     runtime.mobileSessionTabsByWorktree.set('worktree-b', {
       worktree: 'worktree-b',
@@ -287,6 +293,31 @@ describe('observer WebSocket request authorization', () => {
     })
     expect(JSON.stringify(replies()[9])).not.toContain('session-a')
 
+    // A full snapshot fits. Growing it in place during lookup must trip the second guard.
+    const tab = originalSnapshot.tabs[0]!
+    const tabs = Array.from({ length: 1024 }, () => tab)
+    runtime.mobileSessionTabsByWorktree.set(worktreeLocator, { ...originalSnapshot, tabs })
+    catalog.mockReturnValueOnce('instance-a')
+    send(encrypt(JSON.stringify({ id: 'at-limit', method: 'observer.sessionInventory' }), key))
+    await vi.waitFor(() => expect(replies()).toHaveLength(11))
+    expect(replies()[10]).toMatchObject({
+      id: 'at-limit',
+      ok: true,
+      result: { state: 'observed', knownSessionIds: ['session-a'] }
+    })
+    catalog.mockImplementationOnce(() => {
+      tabs.push(tab)
+      return 'instance-a'
+    })
+    send(encrypt(JSON.stringify({ id: 'grew', method: 'observer.sessionInventory' }), key))
+    await vi.waitFor(() => expect(replies()).toHaveLength(12))
+    expect(replies()[11]).toMatchObject({
+      id: 'grew',
+      ok: true,
+      result: { state: 'unknown', reason: 'snapshot-over-limit' }
+    })
+    expect(JSON.stringify(replies()[11])).not.toContain('session-a')
+
     // An already-authenticated encrypted socket must not outlive its scoped bearer.
     const expiresAt = store.authenticate(issued.token)?.expiresAt
     if (expiresAt === undefined) {
@@ -295,8 +326,8 @@ describe('observer WebSocket request authorization', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt)
     try {
       send(encrypt(JSON.stringify({ id: 'expired-e2ee', method: 'observer.runtimeIdentity' }), key))
-      await vi.waitFor(() => expect(replies()).toHaveLength(11))
-      expect(replies()[10]).toMatchObject({
+      await vi.waitFor(() => expect(replies()).toHaveLength(13))
+      expect(replies()[12]).toMatchObject({
         id: 'expired-e2ee',
         ok: false,
         error: { code: 'unauthorized' }
@@ -307,20 +338,31 @@ describe('observer WebSocket request authorization', () => {
 
     store.revoke(issued.id)
     send(encrypt(JSON.stringify({ id: 'revoked-e2ee', method: 'observer.runtimeIdentity' }), key))
-    await vi.waitFor(() => expect(replies()).toHaveLength(12))
-    expect(replies()[11]).toMatchObject({
+    await vi.waitFor(() => expect(replies()).toHaveLength(14))
+    expect(replies()[13]).toMatchObject({
       id: 'revoked-e2ee',
       ok: false,
       error: { code: 'unauthorized' }
     })
     expect(registry.validateToken(issued.token)).toBeNull()
+
+    const reconnectWs = syntheticWebSocket()
+    const reconnect = (frame: string) => receive?.(frame, vi.fn(), reconnectWs)
+    reconnect(
+      JSON.stringify({
+        type: 'e2ee_hello',
+        publicKeyB64: Buffer.from(clientKeys.publicKey).toString('base64')
+      })
+    )
+    reconnect(encrypt(JSON.stringify({ type: 'e2ee_auth', deviceToken: issued.token }), key))
+    await vi.waitFor(() => expect(reconnectWs.close).toHaveBeenCalledWith(4001, 'Unauthorized'))
   })
 
   it('allows the fixed projection, denies a write, and rechecks revocation on the same socket', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orca-observer-dispatch-'))
     directories.push(dir)
     const store = new ObserverCredentialStore(dir)
-    const issued = store.issue()
+    const issued = store.issue('worktree-a', 'instance-a')
     const observer = store.authenticate(issued.token)!
     const mutation = vi.fn()
     const server = new OrcaRuntimeRpcServer({
@@ -340,7 +382,7 @@ describe('observer WebSocket request authorization', () => {
     servers.push(server)
     // SAFETY: the server only uses the socket's identity fields in this direct-dispatch test.
     const socket: AuthenticatedMobileSocket = {
-      ws: {} as WebSocket,
+      ws: syntheticWebSocket(),
       connectionId: 'observer-connection',
       transcriptHashB64: null,
       clientCapabilities: [],
@@ -374,8 +416,8 @@ describe('observer WebSocket request authorization', () => {
       ok: true,
       result: { runtimeId: expect.any(String), appVersion: expect.any(String) }
     })
-    expect(await call('inventory-unscoped', 'observer.sessionInventory')).toMatchObject({
-      id: 'inventory-unscoped',
+    expect(await call('status-denied', 'status.get')).toMatchObject({
+      id: 'status-denied',
       ok: false,
       error: { code: 'forbidden' }
     })

@@ -19,3 +19,11 @@ export function outsideObserverSource(repoRoot: string, path: string): string {
   }
   return target
 }
+
+/** Keep bearer output separate from the durable ledger and its issue/revoke lock. */
+export function assertObserverBearerOutputPath(userDataPath: string, outputPath: string): void {
+  const ledger = join(userDataPath, 'observer-credentials.v1.json')
+  if (outputPath === ledger || outputPath === `${ledger}.lock`) {
+    throw new Error('Bearer output collides with observer credential store')
+  }
+}

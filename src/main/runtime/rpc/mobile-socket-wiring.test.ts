@@ -79,7 +79,7 @@ describe('MobileSocketWiring', () => {
   it('authenticates a separate observer bearer only as an inert direct socket', () => {
     const dir = mkdtempSync(join(tmpdir(), 'orca-observer-wiring-'))
     const store = new ObserverCredentialStore(dir)
-    const issued = store.issue()
+    const issued = store.issue('worktree-a', 'instance-a')
     const desktop = generateKeyPair()
     const client = generateKeyPair()
     const ws = new FakeSocket()
@@ -128,6 +128,65 @@ describe('MobileSocketWiring', () => {
       expect(onReady).not.toHaveBeenCalled()
       expect(registry.updateLastSeenDeferred).not.toHaveBeenCalled()
       expect(onBinary).not.toHaveBeenCalled()
+    } finally {
+      wiring.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('denies invalid, revoked, and expired observer reconnects without changing device pairing state', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-observer-denial-'))
+    const store = new ObserverCredentialStore(dir)
+    const revoked = store.issue('worktree-a', 'instance-a')
+    const expired = store.issue('worktree-a', 'instance-a')
+    store.revoke(revoked.id)
+    const desktop = generateKeyPair()
+    const client = generateKeyPair()
+    const transport = new FakeTransport()
+    const onUnpairedDeviceAuthFailure = vi.fn()
+    const registry = registryFor('device-1', 'normal-token')
+    const wiring = new MobileSocketWiring({
+      deviceRegistry: registry,
+      observerCredentialStore: store,
+      e2eeKeypair: {
+        publicKey: desktop.publicKey,
+        secretKey: desktop.secretKey,
+        publicKeyB64: Buffer.from(desktop.publicKey).toString('base64')
+      },
+      onText: vi.fn(),
+      onBinary: vi.fn(),
+      onClose: vi.fn(),
+      onUnpairedDeviceAuthFailure
+    })
+    try {
+      wiring.attachTransport(transport)
+      const attempt = (token: string) => {
+        const ws = new FakeSocket()
+        transport.receive(
+          ws,
+          JSON.stringify({
+            type: 'e2ee_hello',
+            publicKeyB64: Buffer.from(client.publicKey).toString('base64')
+          })
+        )
+        const key = deriveSharedKey(client.secretKey, desktop.publicKey)
+        transport.receive(
+          ws,
+          encrypt(JSON.stringify({ type: 'e2ee_auth', deviceToken: token }), key)
+        )
+        expect(ws.close).toHaveBeenCalledWith(4001, 'Unauthorized')
+        expect(transport.setClientId).not.toHaveBeenCalled()
+        expect(onUnpairedDeviceAuthFailure).not.toHaveBeenCalled()
+      }
+      attempt(`orca-observer-v1-${'A'.repeat(43)}`)
+      attempt(revoked.token)
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_001)
+      try {
+        attempt(expired.token)
+      } finally {
+        clock.mockRestore()
+      }
+      expect(registry.updateLastSeenDeferred).not.toHaveBeenCalled()
     } finally {
       wiring.dispose()
       rmSync(dir, { recursive: true, force: true })
@@ -514,7 +573,7 @@ describe('MobileSocketWiring', () => {
   it('rejects an observer bearer over relay even when the outer identity matches', () => {
     const dir = mkdtempSync(join(tmpdir(), 'orca-observer-relay-'))
     const store = new ObserverCredentialStore(dir)
-    const issued = store.issue()
+    const issued = store.issue('worktree-a', 'instance-a')
     const desktop = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(1))
     const client = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(2))
     const ws = new FakeSocket()

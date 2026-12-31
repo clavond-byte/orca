@@ -65,9 +65,16 @@ export function restrictWindowsPathSync(targetPath: string, isDirectory: boolean
  * restriction holds. Without the addon the file is written plainly and this is false; with it, a
  * failed create throws like any other write failure.
  */
-export function writeRestrictedWindowsFile(targetPath: string, contents: string | Buffer): boolean {
+export function writeRestrictedWindowsFile(
+  targetPath: string,
+  contents: string | Buffer,
+  requireRestriction = false
+): boolean {
   const security = securityFor(targetPath)
   if (!security) {
+    if (requireRestriction) {
+      throw new Error('Bearer output could not be secured')
+    }
     writeFileSync(targetPath, contents, { encoding: 'utf-8', mode: 0o600 })
     return false
   }

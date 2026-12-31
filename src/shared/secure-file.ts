@@ -4,6 +4,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   renameSync,
@@ -126,7 +127,7 @@ export function writeDurableSecureJsonFile(targetPath: string, value: unknown): 
 export function writeSecureFile(
   targetPath: string,
   contents: string,
-  options: { durable?: boolean; shouldPublish?: () => boolean } = {}
+  options: { durable?: boolean; shouldPublish?: () => boolean; noClobber?: boolean } = {}
 ): boolean {
   const dir = dirname(targetPath)
   if (!existsSync(dir)) {
@@ -139,10 +140,14 @@ export function writeSecureFile(
   try {
     // Why born restricted on Windows: writeFileSync's mode is a no-op there, and a file created
     // plainly would hold the credential under the directory's inherited DACL until a later fix.
+    const noClobber = options.noClobber === true
     const restricted =
       process.platform === 'win32'
-        ? writeRestrictedWindowsFile(tmpFile, contents)
-        : writeModeRestrictedFile(tmpFile, contents)
+        ? writeRestrictedWindowsFile(tmpFile, contents, noClobber)
+        : writeModeRestrictedFile(tmpFile, contents, noClobber)
+    if (noClobber && !restricted) {
+      throw new Error('Bearer output could not be secured')
+    }
     if (options.durable) {
       fsyncFileSync(tmpFile)
     }
@@ -151,8 +156,13 @@ export function writeSecureFile(
       rmSync(tmpFile, { force: true })
       return false
     }
-    // The rename publishes the staged inode, so its DACL or mode is already the published file's.
-    renameSync(tmpFile, targetPath)
+    // Both operations preserve the staged inode. A hard link fails if another writer won.
+    if (noClobber) {
+      linkSync(tmpFile, targetPath)
+      rmSync(tmpFile, { force: true })
+    } else {
+      renameSync(tmpFile, targetPath)
+    }
     // Cache only on confirmed success so failures retry; a success also clears the read path's backoff.
     if (restricted) {
       rememberHardenedPath(targetPath, false)
@@ -168,8 +178,13 @@ export function writeSecureFile(
   }
 }
 
-function writeModeRestrictedFile(tmpFile: string, contents: string): boolean {
-  writeFileSync(tmpFile, contents, { encoding: 'utf-8', mode: 0o600 })
+/** Publish a credential only when the destination is still absent. */
+export function writeSecureFileNoClobber(targetPath: string, contents: string): boolean {
+  return writeSecureFile(targetPath, contents, { durable: true, noClobber: true })
+}
+
+function writeModeRestrictedFile(tmpFile: string, contents: string, exclusive: boolean): boolean {
+  writeFileSync(tmpFile, contents, { encoding: 'utf-8', mode: 0o600, flag: exclusive ? 'wx' : 'w' })
   // The umask can strip bits from `mode` but never add them; chmod sets exactly 0o600.
   chmodSync(tmpFile, 0o600)
   return true

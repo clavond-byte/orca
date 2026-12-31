@@ -2,8 +2,8 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ObserverCredentialStore } from '../../src/main/runtime/observer-credential-store'
-import { writeSecureFile } from '../../src/shared/secure-file'
-import { outsideObserverSource } from './observer-credential-path'
+import { writeSecureFileNoClobber } from '../../src/shared/secure-file'
+import { assertObserverBearerOutputPath, outsideObserverSource } from './observer-credential-path'
 
 const repoRoot = resolve(import.meta.dirname, '../..')
 const outsideSource = (path: string) => outsideObserverSource(repoRoot, path)
@@ -11,20 +11,24 @@ const outsideSource = (path: string) => outsideObserverSource(repoRoot, path)
 const [operation, rawUserDataPath, argument, worktreeId, worktreeInstanceId] = process.argv.slice(2)
 if (!rawUserDataPath || !argument) {
   throw new Error(
-    'Usage: observer-credential-admin.ts issue|revoke ABS_USER_DATA ABS_OUTPUT_PATH|ID [WORKTREE_ID WORKTREE_INSTANCE_ID]'
+    'Usage: observer-credential-admin.ts issue ABS_USER_DATA ABS_OUTPUT_PATH WORKTREE_ID WORKTREE_INSTANCE_ID | revoke ABS_USER_DATA ID'
   )
 }
 const userDataPath = outsideSource(rawUserDataPath)
 const store = new ObserverCredentialStore(userDataPath)
 
 if (operation === 'issue') {
+  if (!worktreeId || !worktreeInstanceId || process.argv.length !== 7) {
+    throw new Error('Observer issuance requires one worktree and instance scope')
+  }
   const outputPath = outsideSource(argument)
+  assertObserverBearerOutputPath(userDataPath, outputPath)
   if (existsSync(outputPath)) {
     throw new Error('Refusing to overwrite existing bearer output')
   }
   const issued = store.issue(worktreeId, worktreeInstanceId)
   try {
-    if (!writeSecureFile(outputPath, `${issued.token}\n`, { durable: true })) {
+    if (!writeSecureFileNoClobber(outputPath, `${issued.token}\n`)) {
       throw new Error('Bearer output could not be secured')
     }
   } catch (error) {
@@ -33,6 +37,9 @@ if (operation === 'issue') {
   }
   process.stdout.write(`Issued observer credential ${issued.id}; bearer saved to ${outputPath}\n`)
 } else if (operation === 'revoke') {
+  if (process.argv.length !== 5) {
+    throw new Error('Observer revocation requires only the credential id')
+  }
   if (!/^[0-9a-f-]{36}$/.test(argument)) {
     throw new Error('Invalid credential id')
   }

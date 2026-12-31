@@ -30,7 +30,7 @@ afterEach(() => {
 describe('separate observer credentials', () => {
   it('issues only after secure storage and never writes bearer bytes to disk', () => {
     const { dir, store } = setup()
-    const issued = store.issue()
+    const issued = store.issue('worktree-a', 'instance-a')
     expect(issued.token).toMatch(/^orca-observer-v1-[A-Za-z0-9_-]{43}$/)
     expect(store.authenticate(issued.token)?.id).toBe(issued.id)
     expect(readFileSync(join(dir, 'observer-credentials.v1.json'), 'utf8')).not.toContain(
@@ -44,9 +44,8 @@ describe('separate observer credentials', () => {
     const now = Date.now()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
     try {
-      expect(() => store.issue('')).toThrow('Invalid observer worktree scope')
-      expect(() => store.issue('worktree-a')).toThrow('Invalid observer worktree scope or instance')
-      expect(() => store.issue(undefined, 'instance-a')).toThrow(
+      expect(() => store.issue('', 'instance-a')).toThrow('Invalid observer worktree scope')
+      expect(() => store.issue('worktree-a', '')).toThrow(
         'Invalid observer worktree scope or instance'
       )
       const issued = store.issue('worktree-a', 'instance-a')
@@ -56,6 +55,14 @@ describe('separate observer credentials', () => {
         worktreeInstanceId: 'instance-a',
         expiresAt: now + 3_600_000
       })
+      clock.mockReturnValue(now - 1)
+      expect(store.authenticate(issued.token)).toBeNull()
+      clock.mockReturnValue(Number.NaN)
+      expect(store.authenticate(issued.token)).toBeNull()
+      clock.mockReturnValue(0)
+      expect(() => store.issue('worktree-a', 'instance-a')).toThrow(
+        'Invalid observer credential clock'
+      )
       clock.mockReturnValue(now + 3_600_000)
       expect(store.authenticate(issued.token)).toBeNull()
     } finally {
@@ -65,8 +72,9 @@ describe('separate observer credentials', () => {
 
   it('rejects unknown, malformed, and revoked credentials', () => {
     const { store } = setup()
-    const issued = store.issue()
-    expect(store.authenticate(`${issued.token.slice(0, -1)}x`)).toBeNull()
+    const issued = store.issue('worktree-a', 'instance-a')
+    const changed = issued.token.endsWith('x') ? 'y' : 'x'
+    expect(store.authenticate(`${issued.token.slice(0, -1)}${changed}`)).toBeNull()
     expect(store.authenticate('not-an-observer')).toBeNull()
     expect(store.resolve('wrong-id', issued.token)).toBeNull()
     expect(store.revoke(issued.id)).toBe(true)
@@ -76,11 +84,11 @@ describe('separate observer credentials', () => {
 
   it('fails closed on corrupt storage and does not overwrite it during issuance', () => {
     const { dir, store } = setup()
-    const issued = store.issue()
+    const issued = store.issue('worktree-a', 'instance-a')
     const path = join(dir, 'observer-credentials.v1.json')
     writeFileSync(path, '{bad-json')
     expect(store.authenticate(issued.token)).toBeNull()
-    expect(() => store.issue()).toThrow()
+    expect(() => store.issue('worktree-a', 'instance-a')).toThrow()
     expect(readFileSync(path, 'utf8')).toBe('{bad-json')
   })
 
@@ -88,10 +96,10 @@ describe('separate observer credentials', () => {
     const { dir, store } = setup()
     const issued = store.issue('worktree-a', 'instance-a')
     const path = join(dir, 'observer-credentials.v1.json')
-    const saved = JSON.parse(readFileSync(path, 'utf8')) as {
+    const saved: {
       version: number
       credentials: unknown[]
-    }
+    } = JSON.parse(readFileSync(path, 'utf8'))
     saved.credentials.push({
       id: '00000000-0000-4000-8000-000000000000',
       tokenHash: '0'.repeat(64),
@@ -102,20 +110,58 @@ describe('separate observer credentials', () => {
     writeFileSync(path, JSON.stringify(saved))
     expect(store.authenticate(issued.token)).toBeNull()
     expect(() => store.issue('worktree-b', 'instance-b')).toThrow(
-      'Intermediate scoped observer store requires fresh path and reissue'
+      'Incomplete observer store requires fresh path and reissue'
     )
     expect(() => store.revoke(issued.id)).toThrow(
-      'Intermediate scoped observer store requires fresh path and reissue'
+      'Incomplete observer store requires fresh path and reissue'
     )
+  })
+
+  it('rejects a legacy unscoped row without reviving any bearer in that store', () => {
+    const { dir, store } = setup()
+    const issued = store.issue('worktree-a', 'instance-a')
+    const path = join(dir, 'observer-credentials.v1.json')
+    const saved: {
+      version: number
+      credentials: unknown[]
+    } = JSON.parse(readFileSync(path, 'utf8'))
+    saved.credentials.push({
+      id: '00000000-0000-4000-8000-000000000001',
+      tokenHash: '0'.repeat(64),
+      createdAt: Date.now()
+    })
+    writeFileSync(path, JSON.stringify(saved))
+    expect(store.authenticate(issued.token)).toBeNull()
+    expect(() => store.issue('worktree-b', 'instance-b')).toThrow(
+      'Incomplete observer store requires fresh path and reissue'
+    )
+    expect(() => store.revoke(issued.id)).toThrow(
+      'Incomplete observer store requires fresh path and reissue'
+    )
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(saved)
+  })
+
+  it('rejects a stored bearer whose expiry exceeds one hour', () => {
+    const { dir, store } = setup()
+    const issued = store.issue('worktree-a', 'instance-a')
+    const path = join(dir, 'observer-credentials.v1.json')
+    const saved: {
+      version: number
+      credentials: { createdAt: number; expiresAt: number }[]
+    } = JSON.parse(readFileSync(path, 'utf8'))
+    saved.credentials[0]!.expiresAt = saved.credentials[0]!.createdAt + 3_600_001
+    writeFileSync(path, JSON.stringify(saved))
+    expect(store.authenticate(issued.token)).toBeNull()
+    expect(() => store.issue('worktree-b', 'instance-b')).toThrow('Invalid observer store')
   })
 
   it('serializes owner-local writes instead of losing a concurrent revocation', () => {
     const { dir, store } = setup()
-    const issued = store.issue()
+    const issued = store.issue('worktree-a', 'instance-a')
     const lockPath = join(dir, 'observer-credentials.v1.json.lock')
     const lock = openSync(lockPath, 'wx', 0o600)
     try {
-      expect(() => store.issue()).toThrow()
+      expect(() => store.issue('worktree-b', 'instance-b')).toThrow()
       expect(() => store.revoke(issued.id)).toThrow()
       expect(store.authenticate(issued.token)?.id).toBe(issued.id)
     } finally {

@@ -181,6 +181,7 @@ export class MobileSocketWiring {
     if (!channel) {
       const connectionId = randomBytes(8).toString('hex')
       this.connectionIds.set(ws, connectionId)
+      let attemptedObserverAuth = false
       channel = new E2EEChannel(ws, {
         serverSecretKey: this.e2eeKeypair.secretKey,
         transportContext:
@@ -191,6 +192,7 @@ export class MobileSocketWiring {
         outboundMemoryBudget: this.outboundMemoryBudget,
         resolveAuthenticatedDevice: (token) => {
           if (token.startsWith('orca-observer-v1-')) {
+            attemptedObserverAuth = true
             // Observer bearers never enter the old device registry and never cross a relay.
             const observer =
               metadata.transport === 'direct'
@@ -267,7 +269,9 @@ export class MobileSocketWiring {
           }
         },
         onError: (code, reason) => {
-          const reportUnpairedDevice = code === 4001 && reason === 'Unauthorized'
+          // A denied observer reconnect must not change ordinary device pairing state.
+          const reportUnpairedDevice =
+            code === 4001 && reason === 'Unauthorized' && !attemptedObserverAuth
           this.channels.get(ws)?.destroy()
           this.channels.delete(ws)
           ws.close(code, reason)
