@@ -10,6 +10,40 @@ export const DAEMON_PROTOCOL_SOURCE_PATH = 'src/main/daemon/daemon-protocol-vers
 const CURRENT_DECLARATION = /^export const PROTOCOL_VERSION\b[^=\n]*=\s*([^\n;]*)/gmu
 const PREVIOUS_DECLARATION =
   /^export const PREVIOUS_DAEMON_PROTOCOL_VERSIONS\b[^=\n]*=\s*\[([^\]]*)\]/gmu
+const OLDEST_DECLARATION =
+  /^export const OLDEST_ADOPTED_DAEMON_PROTOCOL_VERSION\b[^=\n]*=\s*([^\n;]*)/gmu
+
+// Recognize only the upstream contiguous range. Never evaluate a release tag's source.
+function releaseRange(source, protocolVersion, label) {
+  const declaration = [
+    'export const PREVIOUS_DAEMON_PROTOCOL_VERSIONS: readonly number[] = Array.from(',
+    '{ length: PROTOCOL_VERSION - OLDEST_ADOPTED_DAEMON_PROTOCOL_VERSION },',
+    '(_, index) => OLDEST_ADOPTED_DAEMON_PROTOCOL_VERSION + index',
+    ')'
+  ].join(' ')
+  const lines = source.split(/\r?\n/u)
+  const index = lines.findIndex((line) =>
+    line.startsWith('export const PREVIOUS_DAEMON_PROTOCOL_VERSIONS:')
+  )
+  if (
+    index === -1 ||
+    lines
+      .slice(index, index + 4)
+      .map((line) => line.trim())
+      .join(' ') !== declaration
+  ) {
+    throw new Error(`${label}: unrecognized daemon version range`)
+  }
+  const first = parseProtocolInteger(
+    singleMatch(source, OLDEST_DECLARATION, 'OLDEST_ADOPTED_DAEMON_PROTOCOL_VERSION', label),
+    'OLDEST_ADOPTED_DAEMON_PROTOCOL_VERSION',
+    label
+  )
+  if (first >= protocolVersion || protocolVersion - first > 10000) {
+    throw new Error(`${label}: invalid daemon version range`)
+  }
+  return Array.from({ length: protocolVersion - first }, (_, index) => first + index)
+}
 
 function singleMatch(source, pattern, name, label) {
   const matches = [...source.matchAll(pattern)]
@@ -39,12 +73,31 @@ function parseProtocolInteger(text, name, label) {
  * @param {string} [label] names the source in errors
  * @returns {{ protocolVersion: number, previousProtocolVersions: number[] }}
  */
-export function parseDaemonProtocolFacts(source, label = DAEMON_PROTOCOL_SOURCE_PATH) {
+export function parseDaemonProtocolFacts(
+  source,
+  label = DAEMON_PROTOCOL_SOURCE_PATH,
+  { release = false } = {}
+) {
   const protocolVersion = parseProtocolInteger(
     singleMatch(source, CURRENT_DECLARATION, 'PROTOCOL_VERSION', label),
     'PROTOCOL_VERSION',
     label
   )
+  const previousDeclarations = [
+    ...source.matchAll(/^export const PREVIOUS_DAEMON_PROTOCOL_VERSIONS\b/gmu)
+  ]
+  if (previousDeclarations.length !== 1) {
+    throw new Error(`${label}: expected exactly one PREVIOUS_DAEMON_PROTOCOL_VERSIONS declaration`)
+  }
+  if (
+    release &&
+    /^export const PREVIOUS_DAEMON_PROTOCOL_VERSIONS\b[^=\n]*=\s*Array\.from\(/mu.test(source)
+  ) {
+    return {
+      protocolVersion,
+      previousProtocolVersions: releaseRange(source, protocolVersion, label)
+    }
+  }
   const previousProtocolVersions = singleMatch(
     source,
     PREVIOUS_DECLARATION,
