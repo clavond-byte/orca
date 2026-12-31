@@ -131,7 +131,10 @@ describe.runIf(binary)('codex hook file-entry binary contract', { timeout: 180_0
     // Why a disposable HOME: nothing here may read or write the user's own ~/.codex.
     root = realpathSync(
       mkdtempSync(
-        join(disposableContractParent(process.env.RUNNER_TEMP, process.cwd()), 'orca-codex-hook-contract-')
+        join(
+          disposableContractParent(process.env.RUNNER_TEMP, process.cwd()),
+          'orca-codex-hook-contract-'
+        )
       )
     )
     const version = await execFileAsync(binary!, ['--version'], {
@@ -144,7 +147,9 @@ describe.runIf(binary)('codex hook file-entry binary contract', { timeout: 180_0
   })
 
   afterAll(() => {
-    rmSync(root, { recursive: true, force: true })
+    if (root) {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   beforeEach(async () => {
@@ -327,6 +332,10 @@ describe.runIf(binary)('codex hook file-entry binary contract', { timeout: 180_0
           enabled: true
         }
       ])
+      const listed = await orcaListings(accountHome())
+      const stop = listed.find((entry) => entry.key.includes(':stop:'))
+      expect(stop?.enabled).not.toBe(false)
+      expect(stop?.trustStatus).toMatch(/^(modified|untrusted)$/i)
       const { screen } = await runCodexTui()
       expect(screen).toMatch(/eeds?review/i)
     }
@@ -543,7 +552,8 @@ for _ in range(3):
 try: os.kill(pid, signal.SIGKILL)
 except ProcessLookupError: pass
 buf = re.sub(rb'\\x1b\\[[0-9;?<>=]*[A-Za-z]', b'', buf)
-buf = re.sub(rb'\\x1b\\][^\\x07]*\\x07', b'', buf)
+# OSC can end in BEL or ST. Scanning through ST erases the review screen before the next BEL.
+buf = re.sub(rb'\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)', b'', buf)
 open(out, 'wb').write(buf)
 `
 
