@@ -25,6 +25,7 @@ import type { RuntimeWorktreeScanResult } from '../repo-worktree-resolution-scan
 import {
   getRepoExecutionHostId,
   getRepoSshConnectionId,
+  isRepoOnCatalogHost,
   LOCAL_EXECUTION_HOST_ID
 } from '../../../shared/execution-host'
 import { withUnregisteredRemovalCheckouts } from '../../worktree-removal-listing'
@@ -75,6 +76,23 @@ export abstract class RuntimeWorkspaceCatalog extends OrcaRuntimeWithReadKittyFi
       }
     }
     return resolved
+  }
+
+  /** Retained Orca catalog identity only: no filesystem read or physical-liveness claim. */
+  getLogicalLocalObserverWorktreeInstanceId(worktreeId: string): string | null {
+    const store = this.store
+    const parsed = splitWorktreeIdForFilesystem(worktreeId)
+    if (!store || !parsed?.repoId || !parsed.worktreePath) {
+      return null
+    }
+    const owners = store
+      .getRepos()
+      .filter((repo) => repo.id === parsed.repoId && isRepoOnCatalogHost(repo))
+    if (owners.length !== 1) {
+      return null
+    }
+    const instance = store.peekUniqueWorktreeInstanceForHost?.(worktreeId, LOCAL_EXECUTION_HOST_ID)
+    return instance?.state === 'unique' ? instance.instanceId : null
   }
 
   /** A warm fleet snapshot already answers any selector for free, so scoped scanning must yield to it. */

@@ -1,4 +1,12 @@
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -7,7 +15,8 @@ import {
   __resetSecureFileHardenedPathsForTests,
   hardenExistingSecureFile,
   isUnreadableError,
-  writeSecureFile
+  writeSecureFile,
+  writeSecureFileNoClobber
 } from './secure-file'
 import {
   setWindowsSecurityForTests,
@@ -54,6 +63,32 @@ describe('POSIX secure files', () => {
     hardenExistingSecureFile(targetPath)
 
     expect(fake.calls).toEqual([])
+  })
+
+  it('publishes only to a new bearer destination and leaves no staged files', () => {
+    setWindowsSecurityForTests(createFakeWindowsSecurity())
+    const dir = tempDir()
+    const existing = join(dir, 'existing.txt')
+    const fresh = join(dir, 'fresh.txt')
+    writeFileSync(existing, 'competing output')
+    expect(() => writeSecureFileNoClobber(existing, 'new contents')).toThrow()
+    expect(readFileSync(existing, 'utf8')).toBe('competing output')
+    expect(writeSecureFileNoClobber(fresh, 'new contents')).toBe(true)
+    expect(readFileSync(fresh, 'utf8')).toBe('new contents')
+    expect(readdirSync(dir).sort()).toEqual(['existing.txt', 'fresh.txt'])
+    if (process.platform !== 'win32') {
+      expect(statMode(fresh)).toBe(0o600)
+    }
+  })
+
+  it('refuses bearer output when the Windows ACL addon is unavailable', () => {
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+    setWindowsSecurityForTests(null)
+    const dir = tempDir()
+    expect(() => writeSecureFileNoClobber(join(dir, 'bearer.txt'), 'contents')).toThrow(
+      'Bearer output could not be secured'
+    )
+    expect(readdirSync(dir)).toEqual([])
   })
 
   posixModeIt('restricts the published file and its directory by mode', () => {
