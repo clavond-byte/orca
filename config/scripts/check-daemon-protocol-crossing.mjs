@@ -15,6 +15,7 @@ import { selectLatestStableReleaseTag } from './stable-release-tags.mjs'
 
 // Same override the cross-version-wire harness honors, so both pair against one ref.
 const RELEASE_REF_ENV = 'ORCA_CROSS_VERSION_BASELINE_REF'
+const MOVED_PROTOCOL_PATH = 'src/main/daemon/protocol/daemon-protocol-version.ts'
 
 function git(repoRoot, args) {
   return execFileSync('git', args, {
@@ -54,7 +55,9 @@ export function assessDaemonProtocolCrossing({ release, candidate, releaseRef })
     `candidate (working tree): daemon protocol ${candidate.protocolVersion}`,
     upgrade
       ? `upgrade ${releaseRef} -> candidate: OK, live terminals are adopted`
-      : `upgrade ${releaseRef} -> candidate: FAIL, ${requirements.upgrade}; add ${release.protocolVersion} to PREVIOUS_DAEMON_PROTOCOL_VERSIONS`,
+      : candidate.protocolVersion < release.protocolVersion
+        ? `upgrade ${releaseRef} -> candidate: FAIL, candidate predates release protocol ${release.protocolVersion}. Use a compatible source base.`
+        : `upgrade ${releaseRef} -> candidate: FAIL, ${requirements.upgrade}; add ${release.protocolVersion} to PREVIOUS_DAEMON_PROTOCOL_VERSIONS`,
     rollback
       ? `rollback candidate -> ${releaseRef}: OK, live terminals survive (info)`
       : `rollback candidate -> ${releaseRef}: terminals from the candidate's daemon are unreachable until re-upgrade (info, expected after a protocol bump)`
@@ -64,18 +67,22 @@ export function assessDaemonProtocolCrossing({ release, candidate, releaseRef })
 
 export function checkDaemonProtocolCrossing({ repoRoot, releaseRef: explicitRef, env }) {
   const releaseRef = resolveReleaseRef(repoRoot, explicitRef, env)
-  let releaseSource
-  try {
-    releaseSource = git(repoRoot, ['show', `${releaseRef}:${DAEMON_PROTOCOL_SOURCE_PATH}`])
-  } catch (error) {
-    throw new Error(
-      `cannot read ${DAEMON_PROTOCOL_SOURCE_PATH} at ${releaseRef}: ${error.stderr?.trim() || String(error)}`
-    )
+  const releasePath = git(repoRoot, [
+    'ls-tree',
+    '-r',
+    '--name-only',
+    releaseRef,
+    '--',
+    DAEMON_PROTOCOL_SOURCE_PATH,
+    MOVED_PROTOCOL_PATH
+  ])
+  if (releasePath !== DAEMON_PROTOCOL_SOURCE_PATH && releasePath !== MOVED_PROTOCOL_PATH) {
+    throw new Error(`Expected exactly one daemon protocol source at ${releaseRef}`)
   }
-  const release = parseDaemonProtocolFacts(
-    releaseSource,
-    `${releaseRef}:${DAEMON_PROTOCOL_SOURCE_PATH}`
-  )
+  const releaseSource = git(repoRoot, ['show', `${releaseRef}:${releasePath}`])
+  const release = parseDaemonProtocolFacts(releaseSource, `${releaseRef}:${releasePath}`, {
+    release: true
+  })
   const candidate = parseDaemonProtocolFacts(
     readFileSync(join(repoRoot, DAEMON_PROTOCOL_SOURCE_PATH), 'utf8'),
     DAEMON_PROTOCOL_SOURCE_PATH

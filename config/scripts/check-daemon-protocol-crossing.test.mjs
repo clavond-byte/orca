@@ -103,3 +103,55 @@ describe('checkDaemonProtocolCrossing', () => {
     expect(result.lines[0]).toBe('release v1.0.0: daemon protocol 5')
   })
 })
+
+describe('relocated release protocol', () => {
+  const moved = 'src/main/daemon/protocol/daemon-protocol-version.ts'
+  const range = [
+    'export const PROTOCOL_VERSION = 75',
+    'export const OLDEST_ADOPTED_DAEMON_PROTOCOL_VERSION = 1',
+    'export const PREVIOUS_DAEMON_PROTOCOL_VERSIONS: readonly number[] = Array.from(',
+    '  { length: PROTOCOL_VERSION - OLDEST_ADOPTED_DAEMON_PROTOCOL_VERSION },',
+    '  (_, index) => OLDEST_ADOPTED_DAEMON_PROTOCOL_VERSION + index',
+    ')'
+  ].join('\n')
+
+  function movedRelease(text, keepOld = false) {
+    const repo = repoWithTags([['v1.0.0', 43]])
+    if (!keepOld) {
+      git(repo, ['rm', DAEMON_PROTOCOL_SOURCE_PATH])
+    }
+    mkdirSync(dirname(join(repo, moved)), { recursive: true })
+    writeFileSync(join(repo, moved), text)
+    git(repo, ['add', moved])
+    git(repo, [
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-qm',
+      'move protocol'
+    ])
+    git(repo, ['tag', 'v1.1.0'])
+    writeProtocol(repo, 43)
+    return repo
+  }
+
+  it('rejects an older candidate even when the release can roll back', () => {
+    const repoRoot = movedRelease(range)
+    const result = checkDaemonProtocolCrossing({ repoRoot, env: {} })
+    expect(result).toMatchObject({ upgrade: false, rollback: true })
+    expect(result.lines.join('\n')).toContain('predates release protocol 75')
+    writeProtocol(repoRoot, 75)
+    expect(checkDaemonProtocolCrossing({ repoRoot, env: {} }).upgrade).toBe(true)
+  })
+
+  it('rejects conflicting release locations and unknown range expressions', () => {
+    const both = movedRelease(range, true)
+    expect(() => checkDaemonProtocolCrossing({ repoRoot: both, env: {} })).toThrow(/exactly one/)
+    const altered = movedRelease(range.replace('+ index', '+ index + 2'))
+    expect(() => checkDaemonProtocolCrossing({ repoRoot: altered, env: {} })).toThrow(
+      /unrecognized/
+    )
+  })
+})
